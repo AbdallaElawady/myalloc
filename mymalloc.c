@@ -2,21 +2,36 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <sys/mman.h>
+#include <stdbool.h>
 #include "mymalloc.h"
 
-// memory allocator need to track which bytes are currently allocated and which are availble for use.
 
-block_t *flist_head = NULL;
+block_t *heap_head = NULL;
 
-void* init_alloc(void) {
-    void* alloc_mem = sbrk(KBYTES);
+void* initialize_heap(void) {
+    heap_head = (block_t*)allocate_heap();
+    if (heap_head == NULL) {
+        return NULL;
+    } 
 
-    if (alloc_mem == (void*)-1) {
+    heap_head->block_size = INITIAL_HEAP_SIZE;
+    heap_head->is_free = 1;
+    heap_head->next = NULL;
+
+    boundary_tag* btag = (boundary_tag*) ((char*) heap_head + INITIAL_HEAP_SIZE - sizeof(boundary_tag));
+    *btag = (boundary_tag){ INITIAL_HEAP_SIZE, 1 };
+
+    return heap_head;
+}
+
+void* allocate_heap(void) {
+    void* heap = sbrk(INITIAL_HEAP_SIZE);
+
+    if (heap == (void*)-1) {
         return NULL;
     }
 
-    return alloc_mem;
+    return heap;
 }
 
 void* myalloc(size_t size) {
@@ -24,117 +39,85 @@ void* myalloc(size_t size) {
         return NULL;
     }
 
-    if (flist_head == NULL) {
-        flist_head = (block_t*)init_alloc();
-        if (flist_head == NULL) {
-            return NULL;
-        } 
-
-        // Init the first block info.
-        flist_head->block_size = KBYTES;
-        flist_head->is_free = 1;
-        flist_head->next = NULL;
-
-        boundary_tag* btag = (boundary_tag*) ((char*) flist_head + KBYTES - sizeof(boundary_tag));
-        *btag = (boundary_tag){ KBYTES, 1 };
-    }
-
-    block_t* best_fit = get_best_fit(size);
-    if (best_fit == NULL) {
+    if (heap_head == NULL && initialize_heap() == NULL) {
         return NULL;
     }
 
-    if (best_fit->block_size < size + BSIZE_INCREASE_THRESHOLD) {
-        best_fit->is_free = 0;
-        return best_fit;
-        // return allocate_block(best_fit);
-    }
-
-    best_fit = split_block(best_fit, (size + BSIZE_INCREASE_THRESHOLD / 2));
-
-
-    best_fit->is_free = 0;
-    // allocate_block(best_fit);
-    // printf("%zu\n", *(size_t*)myblock);
-    // printf("%p\n", flist_head);
-
-    // return myblock;
-    return best_fit;
-}
-
-void* allocate_block(block_t* block) {
+    block_t* block = get_best_fit(size);
     if (block == NULL) {
         return NULL;
     }
 
-    block_t *next = block->next;
-    size_t last_block_size;
+    if (can_split(block, size)) {
+        block = split_block(block, size);
+    }
 
     block->is_free = 0;
-    if (block == flist_head) {
-        flist_head = flist_head->next;
-        block->next = NULL;
-        return block;
-    }
-    block->next = NULL;
 
-    last_block_size = *(size_t*)((char*)block - sizeof(boundary_tag));
-    block_t *last_block = (block_t*)((char*)block - last_block_size);
-    last_block->next = next;
-
-    return block;
+    return block->data;
 }
 
-void* get_best_fit(size_t size) {
+bool can_split(block_t *block, size_t required_size) {
+    size_t required_block_size = sizeof(block_t) + required_size + sizeof(boundary_tag);    
+    size_t remaining_size = block->block_size - required_block_size;
+    return remaining_size >= MIN_BLOCK_SIZE;
+}
+
+block_t* get_best_fit(size_t size) {
     if (size == 0) {
         return NULL;
     }
 
     block_t* res = NULL;
-    block_t* flist_cpy = flist_head;
-    while (flist_cpy) {
-        size_t block_size = flist_cpy->block_size;
-        if (flist_cpy->is_free == 0 || flist_cpy->block_size < size) {
-            flist_cpy = flist_cpy->next;
+    block_t* current = heap_head;
+    while (current) {
+        size_t actual_size = payload_size(current);
+        if (current->is_free == 0 || actual_size < size) {
+            current = current->next;
             continue;
         }
 
-        if (res == NULL || flist_cpy->block_size < res->block_size) {
-            res = flist_cpy;
+        if (res == NULL || actual_size < payload_size(res)) {
+            res = current;
         } 
 
-        flist_cpy = flist_cpy->next;
+        current = current->next;
     }
 
     return res;
 }
 
-void* split_block(block_t *block, size_t size) {
-    if (block == NULL) {
+block_t* split_block(block_t *block, size_t size) {
+    if (block == NULL || payload_size(block) < size) {
         return NULL;
     }
 
     block_t *first_block = block;
 
-    // the new boundary tag location
     size_t first_block_size = sizeof(block_t) + size + sizeof(boundary_tag);
     size_t second_block_size = block->block_size - first_block_size;
 
-    // construct the first block
-    first_block->block_size = first_block_size;
-    block = (block_t*)((char*)block + sizeof(block_t) + size);
-    *(boundary_tag*) block = (boundary_tag){ first_block_size, 1 };
+    if (second_block_size < MIN_BLOCK_SIZE) {
+        return NULL;
+    }
 
-    // construct second block, make frist one point to second.
-    block_t* second_block = (block_t*)((char*)block + sizeof(boundary_tag));
+    first_block->block_size = first_block_size;
+    assign_bt(first_block, (boundary_tag){ first_block_size, 1 });
+
+    block_t* second_block = (block_t*)((char*)first_block + first_block->block_size);
     *second_block = (block_t) { 
         .block_size = second_block_size,
         .is_free = 1,
         .next = first_block->next
     };
+    assign_bt(second_block, (boundary_tag) { second_block_size, 1 });
     first_block->next = second_block;
 
     return first_block;
+}
+
+size_t payload_size(block_t * block) {
+    return block->block_size - sizeof(block_t) - sizeof(boundary_tag);
 }
 
 void assign_bt(block_t* block, boundary_tag bt) {
@@ -142,55 +125,53 @@ void assign_bt(block_t* block, boundary_tag bt) {
     *bt_ptr = bt;
 }
 
-void* merge_blocks(block_t* block) {
+block_t* merge_blocks(block_t* block) {
     if (block == NULL) {
         return NULL;
     }
 
-
-    block_t* next = (block_t*)((char*)block + block->block_size);
     block_t* prev = NULL;
 
-    if (block != flist_head) {
+    if (block != heap_head) {
         boundary_tag* prev_bt = (boundary_tag*)((char*)block - sizeof(boundary_tag));
         size_t prev_size = prev_bt->block_size;
-        size_t new_size;
+
         prev = (block_t*)((char*)block - prev_size);
 
-        new_size = prev_size + block->block_size;
-        if (prev->is_free) {
+        if (prev && prev->next == block && prev->is_free) {
             prev->next = block->next;
-            prev->block_size = new_size;
-            assign_bt(block, (boundary_tag) { new_size, 1 });
-        }
+            prev->block_size += block->block_size;
+            block = prev;
+            assign_bt(block, (boundary_tag) { block->block_size, 1 });
+        } 
     }
 
-    if (prev != NULL) {
-        block = prev;
-    }
-
+    block_t* next = block->next;
     if (next != NULL && next->is_free == 1) {
-        size_t new_size = block->block_size + next->block_size;
         block->next = next->next;
-        block->block_size = new_size;
-        assign_bt(next, (boundary_tag){ new_size, 1 });
+        block->block_size += next->block_size ;
+        assign_bt(block, (boundary_tag){ block->block_size, 1 });
     }
 
-    return (prev != NULL) ? prev : block;
+    return block;    
 }
 
 void myfree(void* ptr) {
-    block_t *to_free_blcok = (block_t*)ptr;
-    to_free_blcok->is_free = 1;
+    if (ptr == NULL) {
+        return;
+    }
+    
+    block_t *block = (block_t*)((char*)ptr - sizeof(block_t));
+    block->is_free = 1;
 
-    merge_blocks(to_free_blcok);
+    merge_blocks(block);
 }
 
-void print_list() {
-    block_t *block = flist_head;
+void print_list(void) {
+    block_t *block = heap_head;
 
     while (block) {
-        printf("block_size = %zu, isfree: %zu\n", block->block_size, block->is_free);
+        printf("block_size = %zu, isfree: %u\n", block->block_size, block->is_free);
         block = block->next;
     }
     printf("------------------------------------\n");
