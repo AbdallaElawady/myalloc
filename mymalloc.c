@@ -3,7 +3,10 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <assert.h>
 #include "mymalloc.h"
+#include "heap_check.h"
 
 
 block_t *heap_head = NULL;
@@ -18,20 +21,35 @@ void* initialize_heap(void) {
     heap_head->is_free = 1;
     heap_head->next = NULL;
 
-    boundary_tag* btag = (boundary_tag*) ((char*) heap_head + INITIAL_HEAP_SIZE - sizeof(boundary_tag));
-    *btag = (boundary_tag){ INITIAL_HEAP_SIZE, 1 };
+    assign_bt(heap_head, (boundary_tag) { INITIAL_HEAP_SIZE });
 
     return heap_head;
 }
 
+size_t aligned_size(size_t size, size_t aligntment) {
+    size_t mod = size % aligntment;
+    if (mod == 0) {
+        return size;
+    }
+    return size + (aligntment - mod);
+}
+
 void* allocate_heap(void) {
-    void* heap = sbrk(INITIAL_HEAP_SIZE);
+    void* heap = sbrk(INITIAL_HEAP_SIZE + ALIGNMENT - 1);
 
     if (heap == (void*)-1) {
         return NULL;
     }
 
-    return heap;
+    uintptr_t addr = (uintptr_t)heap;
+
+    uintptr_t mod = addr  % ALIGNMENT;
+
+    if (mod != 0) {
+        addr += (ALIGNMENT - mod);
+    }
+
+    return (void*)addr;
 }
 
 void* myalloc(size_t size) {
@@ -42,25 +60,39 @@ void* myalloc(size_t size) {
     if (heap_head == NULL && initialize_heap() == NULL) {
         return NULL;
     }
+    heap_check();
+    
+    size_t required_size = total_block_size(size);
+    size_t aligned_required_size = aligned_size(required_size, ALIGNMENT);
 
-    block_t* block = get_best_fit(size);
+    block_t* block = get_best_fit(aligned_required_size);
     if (block == NULL) {
         return NULL;
     }
 
-    if (can_split(block, size)) {
-        block = split_block(block, size);
+    if (can_split(block, aligned_required_size)) {
+        block = split_block(block, aligned_required_size);
+        heap_check();
     }
 
     block->is_free = 0;
+    assign_bt(block, (boundary_tag) { block->block_size });
+    heap_check();
 
     return block->data;
 }
 
 bool can_split(block_t *block, size_t required_size) {
-    size_t required_block_size = sizeof(block_t) + required_size + sizeof(boundary_tag);    
-    size_t remaining_size = block->block_size - required_block_size;
-    return remaining_size >= MIN_BLOCK_SIZE;
+    if (block == NULL || block->block_size < required_size) {
+        return false;
+    }
+
+    size_t remaining_size = block->block_size - required_size;
+    return remaining_size >= MIN_FREE_BLOCK_SIZE;
+}
+
+size_t total_block_size(size_t size) {
+    return sizeof(block_t) + size + sizeof(boundary_tag);
 }
 
 block_t* get_best_fit(size_t size) {
@@ -71,13 +103,12 @@ block_t* get_best_fit(size_t size) {
     block_t* res = NULL;
     block_t* current = heap_head;
     while (current) {
-        size_t actual_size = payload_size(current);
-        if (current->is_free == 0 || actual_size < size) {
+        if (current->is_free == 0 || current->block_size < size) {
             current = current->next;
             continue;
         }
 
-        if (res == NULL || actual_size < payload_size(res)) {
+        if (res == NULL || current->block_size < res->block_size) {
             res = current;
         } 
 
@@ -87,22 +118,21 @@ block_t* get_best_fit(size_t size) {
     return res;
 }
 
-block_t* split_block(block_t *block, size_t size) {
-    if (block == NULL || payload_size(block) < size) {
+block_t* split_block(block_t *block, size_t required_size) {
+    if (block == NULL || block->block_size < required_size) {
         return NULL;
     }
 
     block_t *first_block = block;
 
-    size_t first_block_size = sizeof(block_t) + size + sizeof(boundary_tag);
-    size_t second_block_size = block->block_size - first_block_size;
+    size_t second_block_size = block->block_size - required_size;
 
-    if (second_block_size < MIN_BLOCK_SIZE) {
+    if (second_block_size < MIN_FREE_BLOCK_SIZE) {
         return NULL;
     }
 
-    first_block->block_size = first_block_size;
-    assign_bt(first_block, (boundary_tag){ first_block_size, 1 });
+    first_block->block_size = required_size;
+    assign_bt(first_block, (boundary_tag){ required_size });
 
     block_t* second_block = (block_t*)((char*)first_block + first_block->block_size);
     *second_block = (block_t) { 
@@ -110,14 +140,10 @@ block_t* split_block(block_t *block, size_t size) {
         .is_free = 1,
         .next = first_block->next
     };
-    assign_bt(second_block, (boundary_tag) { second_block_size, 1 });
+    assign_bt(second_block, (boundary_tag) { second_block_size });
     first_block->next = second_block;
 
     return first_block;
-}
-
-size_t payload_size(block_t * block) {
-    return block->block_size - sizeof(block_t) - sizeof(boundary_tag);
 }
 
 void assign_bt(block_t* block, boundary_tag bt) {
@@ -142,7 +168,7 @@ block_t* merge_blocks(block_t* block) {
             prev->next = block->next;
             prev->block_size += block->block_size;
             block = prev;
-            assign_bt(block, (boundary_tag) { block->block_size, 1 });
+            assign_bt(block, (boundary_tag) { block->block_size });
         } 
     }
 
@@ -150,7 +176,7 @@ block_t* merge_blocks(block_t* block) {
     if (next != NULL && next->is_free == 1) {
         block->next = next->next;
         block->block_size += next->block_size ;
-        assign_bt(block, (boundary_tag){ block->block_size, 1 });
+        assign_bt(block, (boundary_tag){ block->block_size });
     }
 
     return block;    
@@ -163,8 +189,10 @@ void myfree(void* ptr) {
     
     block_t *block = (block_t*)((char*)ptr - sizeof(block_t));
     block->is_free = 1;
+    assign_bt(block, (boundary_tag) { block->block_size });
 
     merge_blocks(block);
+    heap_check();
 }
 
 void print_list(void) {

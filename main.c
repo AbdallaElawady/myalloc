@@ -8,13 +8,13 @@ int main(void)
 {
     printf("========== TEST 1: BASIC ALLOCATION ==========\n");
     int *a = myalloc(sizeof(int));
+    heap_check();
 
     assert(a != NULL);
 
     *a = 42;
 
     printf("a address : %p\n", (void *)a);
-    printf("a value   : %d\n", *a);
 
     assert(*a == 42);
 
@@ -74,11 +74,11 @@ int main(void)
     printf("\nAfter freeing x and z:\n");
     print_list();
 
-    /*
-     * 40 should fit in x's block.
-     * A correct best-fit implementation should reuse
-     * the smaller suitable free block.
-     */
+    // /*
+    //  * 40 should fit in x's block.
+    //  * A correct best-fit implementation should reuse
+    //  * the smaller suitable free block.
+    //  */
     void *w = myalloc(40);
 
     assert(w != NULL);
