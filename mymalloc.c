@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <assert.h>
+#include <string.h>
 #include "mymalloc.h"
 #include "heap_check.h"
 
@@ -180,6 +181,27 @@ block_t* merge_blocks(block_t* block) {
     }
 
     return block;    
+}
+
+void* mycalloc(size_t nmemb, size_t size) {
+
+
+    if (nmemb == 0 || size == 0 || nmemb > SIZE_MAX / size) {
+        return NULL;
+    }
+
+    size_t bytes = nmemb * size;
+
+    void* res = myalloc(bytes);
+
+    if (res == NULL) {
+        return NULL;
+    }
+
+    memset(res, 0, bytes);
+    heap_check();
+
+    return res;
 }
 
 void myfree(void* ptr) {

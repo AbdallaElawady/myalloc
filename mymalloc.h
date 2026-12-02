@@ -40,5 +40,6 @@ bool can_split(block_t*, size_t);
 void assign_bt(block_t*, boundary_tag);
 void print_list(void);
 void heap_check(void);
+void* mycalloc(size_t nmemb, size_t size);
 
 #endif

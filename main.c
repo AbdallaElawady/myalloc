@@ -115,5 +115,11 @@ int main(void)
 
     printf("\n========== ALL TESTS PASSED ==========\n");
 
+    int *arr = (int*)mycalloc(5, sizeof(int));
+    print_list();
+    for (int i = 0; i < 5; i++) {
+        printf("arr[%d]: %d\n", i, arr[i]);
+    }
+
     return 0;
 }
